@@ -8,6 +8,10 @@
 #include <string>
 #include <vector>
 #include "esphome/core/helpers.h"
+// ESPHome 2026.11 no longer pulls alloc_helpers.h in through helpers.h
+#if __has_include("esphome/core/alloc_helpers.h")
+#include "esphome/core/alloc_helpers.h"
+#endif
 
 namespace esphome {
 namespace nspanel_lovelace {
@@ -133,7 +137,8 @@ void WeatherItem::accept(PageItemVisitor& visitor) { visitor.visit(*this); }
 void WeatherItem::set_icon_by_weather_condition(const std::string &condition) {
   Icon icon{};
   if (!try_get_value(WEATHER_ICON_MAP, icon, condition)) return;
-  this->icon_color_ = icon.color;
+  if (!this->icon_color_overridden_)
+    this->icon_color_ = icon.color;
   this->icon_value_ = icon.value;
   this->set_render_invalid();
 }
@@ -194,11 +199,12 @@ std::string &AlarmIconItem::render_(std::string &buffer) {
  * =============== DeleteItem ===============
  */
 
-DeleteItem::DeleteItem(page_type page_type) :
-    PageItem(entity_type::delete_) {
+DeleteItem::DeleteItem(page_type type) :
+    // screensaver slots are positional, so an empty slot is rendered blank
+    PageItem(type == page_type::screensaver ? "" : entity_type::delete_) {
   // Currently all page_types that accept delete entities
-  // have the same separator quantity
-  this->uuid_.append(5, SEPARATOR);
+  // have the same separator quantity except cardPower
+  this->uuid_.append(type == page_type::cardPower ? 6 : 5, SEPARATOR);
 }
 
 DeleteItem::DeleteItem(uint8_t separator_quantity) :

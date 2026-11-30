@@ -7,6 +7,12 @@
 #include "translations.h"
 #include "types.h"
 #include <type_traits>
+#include <cstdlib>
+#include "esphome/core/helpers.h"
+// ESPHome 2026.11 no longer pulls alloc_helpers.h in through helpers.h
+#if __has_include("esphome/core/alloc_helpers.h")
+#include "esphome/core/alloc_helpers.h"
+#endif
 
 namespace esphome {
 namespace nspanel_lovelace {
@@ -29,6 +35,51 @@ GridCardEntityItem::GridCardEntityItem(
 }
 
 void GridCardEntityItem::accept(PageItemVisitor& visitor) { visitor.visit(*this); }
+
+std::string &GridCardEntityItem::render_(std::string &buffer) {
+  const icon_char_t *orig_icon = this->icon_value_;
+  bool restore = false;
+  std::string temp_val;
+  
+  if (this->entity_->is_type(entity_type::sensor) && !this->icon_value_overridden_) {
+    temp_val = this->entity_->get_state();
+    
+    char *endptr = nullptr;
+    float f_val = std::strtof(temp_val.c_str(), &endptr);
+    if (endptr != temp_val.c_str()) {
+      char formatted[16];
+      if (this->get_parent_page() != nullptr && this->get_parent_page()->is_type(page_type::cardGrid2)) {
+        std::snprintf(formatted, sizeof(formatted), "%.0f", f_val);
+      } else {
+        std::snprintf(formatted, sizeof(formatted), "%.1f", f_val);
+      }
+      temp_val = formatted;
+    }
+    
+    if (temp_val.length() > 4) {
+      temp_val = temp_val.substr(0, 4);
+    }
+    if (!temp_val.empty() && temp_val.back() == '.') {
+      temp_val.pop_back();
+    }
+    
+    if (this->get_parent_page() != nullptr && this->get_parent_page()->is_type(page_type::cardGrid2)) {
+      temp_val.append("¬2");
+    } else {
+      temp_val.append("¬3");
+    }
+    
+    this->icon_value_ = reinterpret_cast<const icon_char_t *>(temp_val.c_str());
+    restore = true;
+  }
+
+  CardItem::render_(buffer);
+
+  if (restore) {
+    this->icon_value_ = orig_icon;
+  }
+  return buffer;
+}
 
 /*
  * =============== EntitiesCardEntityItem ===============
@@ -55,11 +106,11 @@ EntitiesCardEntityItem::EntitiesCardEntityItem(
 void EntitiesCardEntityItem::accept(PageItemVisitor& visitor) { visitor.visit(*this); }
 
 void EntitiesCardEntityItem::on_entity_attribute_change(
-    ha_attr_type attr, const std::string &value) {
+    ha_attr_type attr, const psram_string &value) {
   StatefulPageItem::on_entity_attribute_change(attr, value);
 
   if (attr == ha_attr_type::unit_of_measurement) {
-    this->set_value_postfix(value);
+    this->set_value_postfix(std::string(value.c_str(), value.size()));
     return;
   }
 
@@ -106,6 +157,15 @@ void EntitiesCardEntityItem::on_entity_attribute_change(
 
 void EntitiesCardEntityItem::state_generic_fn(StatefulPageItem *me) {
   auto me_ = static_cast<EntitiesCardEntityItem*>(me);
+  if (me_->precision_ >= 0) {
+    const auto &state = me_->get_state();
+    char *end = nullptr;
+    float value = strtof(state.c_str(), &end);
+    if (end != state.c_str() && *end == '\0') {
+      me_->value_ = esphome::str_snprintf("%.*f", 16, me_->precision_, value);
+      return;
+    }
+  }
   me_->value_ = get_translation(me_->get_state());
 }
 
@@ -161,10 +221,10 @@ void EntitiesCardEntityItem::state_cover_fn(StatefulPageItem *me) {
   me_->value_.clear();
 
   if (!position_str.empty()) {
-    position = std::stoi(position_str);
+    position = str_to_int(position_str);
   }
   if (!supported_features_str.empty()) {
-    supported_features = std::stoi(supported_features_str);
+    supported_features = str_to_int(supported_features_str);
   }
 
   // see: https://github.com/home-assistant/core/blob/dev/homeassistant/components/cover/__init__.py#L112
@@ -248,7 +308,7 @@ void EntitiesCardEntityItem::state_weather_fn(StatefulPageItem *me) {
     ha_attr_type::temperature, "0");
   auto temperature_unit = me_->get_attribute(
     ha_attr_type::temperature_unit,
-    Configuration::get_temperature_unit_str());
+    Configuration::get_temperature_unit_str().c_str());
   
   me_->value_.assign(temperature).append(temperature_unit);
 }
@@ -337,6 +397,139 @@ uint16_t EntitiesCardEntityItem::get_render_buffer_reserve_() const {
   // try to guess the required size of the buffer to reduce heap fragmentation
   return CardItem::get_render_buffer_reserve_() +
          this->value_.length() + this->value_postfix_.length() + 2;
+}
+
+/*
+ * =============== ScreensaverEntityItem ===============
+ */
+
+std::string &ScreensaverEntityItem::render_(std::string &buffer) {
+  // skip: type,internalName
+  buffer.append(2, SEPARATOR);
+  PageItem_Icon::render_(buffer).append(1, SEPARATOR);
+  PageItem_DisplayName::render_(buffer).append(1, SEPARATOR);
+  return PageItem_Value::render_(buffer);
+}
+
+/*
+ * =============== PowerCardItem ===============
+ */
+
+PowerCardItem::PowerCardItem(
+    const std::string &uuid, std::shared_ptr<Entity> entity) :
+    CardItem(uuid, std::move(entity)), PageItem_Value(this) {
+  this->icon_default_value_ = icon_t::flash;
+  this->icon_value_ = icon_t::flash;
+  this->on_entity_type_change(this->get_type());
+  this->render_buffer_.reserve(this->get_render_buffer_reserve_());
+}
+
+PowerCardItem::PowerCardItem(
+    const std::string &uuid, std::shared_ptr<Entity> entity,
+    const std::string &display_name) :
+    CardItem(uuid, std::move(entity), display_name), PageItem_Value(this) {
+  this->icon_default_value_ = icon_t::flash;
+  this->icon_value_ = icon_t::flash;
+  this->on_entity_type_change(this->get_type());
+  this->render_buffer_.reserve(this->get_render_buffer_reserve_());
+}
+
+void PowerCardItem::accept(PageItemVisitor& visitor) { visitor.visit(*this); }
+
+void PowerCardItem::on_entity_attribute_change(
+    ha_attr_type attr, const psram_string &value) {
+  StatefulPageItem::on_entity_attribute_change(attr, value);
+  if (attr == ha_attr_type::unit_of_measurement) {
+    this->value_postfix_.assign(value);
+    if (this->on_state_callback_) {
+      this->on_state_callback_(this);
+      this->set_render_invalid();
+    }
+  }
+}
+
+void PowerCardItem::state_power_fn(StatefulPageItem *me) {
+  auto me_ = static_cast<PowerCardItem*>(me);
+  const auto &state = me_->get_state();
+
+  if (state == entity_state::unknown || state == entity_state::unavailable) {
+    me_->value_ = "-";
+    me_->speed_ = 0;
+    me_->is_active_ = false;
+    return;
+  }
+
+  float val = 0.0f;
+  char *end = nullptr;
+  val = std::strtof(state.c_str(), &end);
+  if (end == state.c_str() || *end != '\0') {
+    me_->value_ = state;
+    me_->speed_ = 0;
+    me_->is_active_ = false;
+    return;
+  }
+
+  float abs_val = val < 0.0f ? -val : val;
+  me_->is_active_ = (abs_val >= 1.0f);
+
+  char buf[16];
+  if (me_->value_postfix_.starts_with("W")) {
+    if (abs_val >= 1000.0f) {
+      snprintf(buf, sizeof(buf), "%.1f", val / 1000.0f);
+      me_->value_.assign(buf).append(1, 'k');
+    } else {
+      snprintf(buf, sizeof(buf), "%.0f", val);
+      me_->value_.assign(buf);
+    }
+    int16_t speed = static_cast<int16_t>(val / 20.0f);
+    me_->speed_ = speed > 120 ? 120 : (speed < -120 ? -120 : speed);
+  } else if (me_->value_postfix_.starts_with("kW")) {
+    snprintf(buf, sizeof(buf), "%.2f", val);
+    me_->value_.assign(buf);
+    int16_t speed = static_cast<int16_t>(val * 50.0f);
+    me_->speed_ = speed > 120 ? 120 : (speed < -120 ? -120 : speed);
+  } else {
+    me_->value_ = state;
+    me_->speed_ = 0;
+    me_->is_active_ = (abs_val >= 1.0f);
+  }
+}
+
+void PowerCardItem::set_on_state_callback_(const char *type) {
+  this->on_state_callback_ = PowerCardItem::state_power_fn;
+}
+
+std::string &PowerCardItem::render_(std::string &buffer) {
+  // format: text~internalName~icon~iconColor~displayName~optionalValue~speed
+  // skip: type,internalName (ignored)
+  buffer.append(2, SEPARATOR);
+  uint16_t color = this->icon_color_;
+  if (!this->is_active_) {
+    this->icon_color_ = COLOR_INACTIVE;
+  }
+  PageItem_Icon::render_(buffer).append(1, SEPARATOR);
+  // todo: temporary, use PageItem_Icon::icon_default_color_ and reset_icon_color() instead?
+  if (!this->is_active_) {
+    this->icon_color_ = color;
+  }
+  PageItem_DisplayName::render_(buffer).append(1, SEPARATOR);
+  PageItem_Value::render_(buffer).append(1, SEPARATOR);
+  buffer.append(std::to_string(this->speed_));
+  return buffer;
+
+  // buffer.assign(entity_render_type::text).append(1, SEPARATOR);
+  // buffer.append(this->get_uuid()).append(1, SEPARATOR);
+  // buffer.append(CHAR8_CAST(this->icon_value_)).append(1, SEPARATOR);
+  // // Grey out the icon when inactive (power == 0 or unavailable), Tesla-card style
+  // buffer.append(std::to_string(color)).append(1, SEPARATOR);
+  // buffer.append(this->display_name_).append(1, SEPARATOR);
+  // buffer.append(this->value_str_).append(1, SEPARATOR);
+  // buffer.append(std::to_string(this->speed_));
+  // return buffer;
+}
+
+uint16_t PowerCardItem::get_render_buffer_reserve_() const {
+  return CardItem::get_render_buffer_reserve_() + 26;
 }
 
 } // namespace nspanel_lovelace

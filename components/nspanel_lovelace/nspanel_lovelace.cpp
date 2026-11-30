@@ -161,6 +161,9 @@ void NSPanelLovelace::setup() {
           entity_id, to_string(ha_attr_type::brightness));
       this->subscribe_homeassistant_state_attr(
           &NSPanelLovelace::on_entity_attribute_update_, 
+          entity_id, to_string(ha_attr_type::rgb_color));
+      this->subscribe_homeassistant_state_attr(
+          &NSPanelLovelace::on_entity_attribute_update_, 
           entity_id, to_string(ha_attr_type::effect_list));
     }
     else if (entity->is_type(entity_type::switch_) ||
@@ -1021,8 +1024,8 @@ void NSPanelLovelace::render_light_detail_update_(StatefulPageItem *item) {
       contains_value(supported_modes, ha_attr_color_mode::rgbw) ||
       contains_value(supported_modes, ha_attr_color_mode::rgbww));
 
-  std::string color_mode = entity->get_attribute(ha_attr_type::color_mode);
-  std::string color_temp = generic_type::disable;
+  auto &color_mode = entity->get_attribute(ha_attr_type::color_mode);
+  psram_string color_temp = generic_type::disable;
   if (contains_value(supported_modes, ha_attr_color_mode::color_temp)) {
     if (color_mode == ha_attr_color_mode::color_temp) {
       color_temp = entity->get_attribute(ha_attr_type::color_temp, generic_type::disable);
@@ -1070,7 +1073,7 @@ void NSPanelLovelace::render_timer_detail_update_(StatefulPageItem *item) {
 
   if (idle) {
     this->cancel_interval(entity_type::timer);
-    std::string time_remaining_str;
+    psram_string time_remaining_str;
     if (state == entity_state::paused) {
       time_remaining_str = item->get_attribute(ha_attr_type::remaining);
     } else {
@@ -1080,8 +1083,8 @@ void NSPanelLovelace::render_timer_detail_update_(StatefulPageItem *item) {
       std::vector<std::string> time_parts;
       split_str(':', time_remaining_str, time_parts);
       if (time_parts.size() == 3) {
-        min_remaining = (stoi(time_parts[0]) * 60) + stoi(time_parts[1]);
-        sec_remaining = stoi(time_parts[2]);
+        min_remaining = (str_to_int(time_parts[0]) * 60) + str_to_int(time_parts[1]);
+        sec_remaining = str_to_int(time_parts[2]);
         render = true;
       }
     }
@@ -1236,8 +1239,8 @@ void NSPanelLovelace::render_input_select_detail_update_(StatefulPageItem *item)
   if(item == nullptr) return;
 
   auto state = item->get_state();
-  std::string options;
-  if (item->is_type(entity_type::input_select) || 
+  psram_string options;
+  if (item->is_type(entity_type::input_select) ||
       item->is_type(entity_type::select)) {
     options = item->get_attribute(ha_attr_type::options);
   }
@@ -1246,7 +1249,7 @@ void NSPanelLovelace::render_input_select_detail_update_(StatefulPageItem *item)
   }
   else if (item->is_type(entity_type::media_player)) {
     options = item->get_attribute(ha_attr_type::source_list);
-    state = item->get_attribute(ha_attr_type::source);
+    state = item->get_attribute(ha_attr_type::source).c_str();
   }
   if (!options.empty()) replace_all(options, ',', '?');
 
@@ -1281,9 +1284,9 @@ void NSPanelLovelace::render_fan_detail_update_(StatefulPageItem *item) {
     if (speed.empty()) {
       speed = "0";
     } else {
-      speed_val = std::stof(speed);
+      speed_val = str_to_float(speed);
     }
-    auto step_val = std::stof(percentage_step);
+    auto step_val = str_to_float(percentage_step);
     if (step_val < 1.0f) step_val = 1.0f; // avoid divide-by-zero
     speed = esphome::to_string(
       static_cast<uint16_t>(round(speed_val / step_val)));
@@ -1467,22 +1470,6 @@ uint16_t NSPanelLovelace::recv_ret_string_(std::string &response, uint32_t timeo
 #endif
 }
 
-// #ifdef USE_ARDUINO
-// void NSPanelLovelace::set_reparse_mode_(bool active) {
-//   // if (this->reparse_mode_ == active) return;
-
-//   if (active) {
-//     this->send_nextion_command_("recmod=1");
-//   } else {
-//     this->send_nextion_command_("DRAKJHSUYDGBNCJHGJKSHBDN");
-//     this->send_nextion_command_("recmod=0");
-//     this->send_nextion_command_("recmod=0");
-//     this->send_nextion_command_("connect");
-//   }
-
-//   this->reparse_mode_ = active;
-// }
-// #endif // USE_ARDUINO
 #endif // USE_NSPANEL_TFT_UPLOAD
 
 void NSPanelLovelace::init_display_(int baud_rate) {
@@ -1523,46 +1510,46 @@ void NSPanelLovelace::update_datetime(const datetime_mode mode, const char *date
         datefmt.find("%c", 0) != std::string::npos) {
       switch(now.day_of_week) {
         case 1:
-          replace_first(timestr, "Sunday",
-            get_translation(translation_item::dow_sunday));
-          replace_first(timestr, "Sun",
-            get_translation(translation_item::dow_sun));
+          if (!replace_first(timestr, "Sunday",
+                get_translation(translation_item::dow_sunday)))
+            replace_first(timestr, "Sun",
+              get_translation(translation_item::dow_sun));
           break;
         case 2:
-          replace_first(timestr, "Monday",
-            get_translation(translation_item::dow_monday));
-          replace_first(timestr, "Mon",
-            get_translation(translation_item::dow_mon));
+          if (!replace_first(timestr, "Monday",
+                get_translation(translation_item::dow_monday)))
+            replace_first(timestr, "Mon",
+              get_translation(translation_item::dow_mon));
           break;
         case 3:
-          replace_first(timestr, "Tuesday",
-            get_translation(translation_item::dow_tuesday));
-          replace_first(timestr, "Tue",
-            get_translation(translation_item::dow_tue));
+          if (!replace_first(timestr, "Tuesday",
+                get_translation(translation_item::dow_tuesday)))
+            replace_first(timestr, "Tue",
+              get_translation(translation_item::dow_tue));
           break;
         case 4:
-          replace_first(timestr, "Wednesday",
-            get_translation(translation_item::dow_wednesday));
-          replace_first(timestr, "Wed",
-            get_translation(translation_item::dow_wed));
+          if (!replace_first(timestr, "Wednesday",
+                get_translation(translation_item::dow_wednesday)))
+            replace_first(timestr, "Wed",
+              get_translation(translation_item::dow_wed));
           break;
         case 5:
-          replace_first(timestr, "Thursday",
-            get_translation(translation_item::dow_thursday));
-          replace_first(timestr, "Thu",
-            get_translation(translation_item::dow_thu));
+          if (!replace_first(timestr, "Thursday",
+                get_translation(translation_item::dow_thursday)))
+            replace_first(timestr, "Thu",
+              get_translation(translation_item::dow_thu));
           break;
         case 6:
-          replace_first(timestr, "Friday",
-            get_translation(translation_item::dow_friday));
-          replace_first(timestr, "Fri",
-            get_translation(translation_item::dow_fri));
+          if (!replace_first(timestr, "Friday",
+                get_translation(translation_item::dow_friday)))
+            replace_first(timestr, "Fri",
+              get_translation(translation_item::dow_fri));
           break;
         case 7:
-          replace_first(timestr, "Saturday",
-            get_translation(translation_item::dow_saturday));
-          replace_first(timestr, "Sat",
-            get_translation(translation_item::dow_sat));
+          if (!replace_first(timestr, "Saturday",
+                get_translation(translation_item::dow_saturday)))
+            replace_first(timestr, "Sat",
+              get_translation(translation_item::dow_sat));
           break;
         default:
           break;
@@ -1575,74 +1562,74 @@ void NSPanelLovelace::update_datetime(const datetime_mode mode, const char *date
         datefmt.find("%h", 0) != std::string::npos) {
       switch(now.month) {
         case 1:
-          replace_first(timestr, "January",
-            get_translation(translation_item::month_january));
-          replace_first(timestr, "Jan",
-            get_translation(translation_item::month_jan));
+          if (!replace_first(timestr, "January",
+                get_translation(translation_item::month_january)))
+            replace_first(timestr, "Jan",
+              get_translation(translation_item::month_jan));
           break;
         case 2:
-          replace_first(timestr, "February",
-            get_translation(translation_item::month_february));
-          replace_first(timestr, "Feb",
-            get_translation(translation_item::month_feb));
+          if (!replace_first(timestr, "February",
+                get_translation(translation_item::month_february)))
+            replace_first(timestr, "Feb",
+              get_translation(translation_item::month_feb));
           break;
         case 3:
-          replace_first(timestr, "March",
-            get_translation(translation_item::month_march));
-          replace_first(timestr, "Mar",
-            get_translation(translation_item::month_mar));
+          if (!replace_first(timestr, "March",
+                get_translation(translation_item::month_march)))
+            replace_first(timestr, "Mar",
+              get_translation(translation_item::month_mar));
           break;
         case 4:
-          replace_first(timestr, "April",
-            get_translation(translation_item::month_april));
-          replace_first(timestr, "Apr",
-            get_translation(translation_item::month_apr));
+          if (!replace_first(timestr, "April",
+                get_translation(translation_item::month_april)))
+            replace_first(timestr, "Apr",
+              get_translation(translation_item::month_apr));
           break;
         case 5:
           replace_first(timestr, "May",
             get_translation(translation_item::month_may));
           break;
         case 6:
-          replace_first(timestr, "June",
-            get_translation(translation_item::month_june));
-          replace_first(timestr, "Jun",
-            get_translation(translation_item::month_jun));
+          if (!replace_first(timestr, "June",
+                get_translation(translation_item::month_june)))
+            replace_first(timestr, "Jun",
+              get_translation(translation_item::month_jun));
           break;
         case 7:
-          replace_first(timestr, "July",
-            get_translation(translation_item::month_july));
-          replace_first(timestr, "Jul",
-            get_translation(translation_item::month_jul));
+          if (!replace_first(timestr, "July",
+                get_translation(translation_item::month_july)))
+            replace_first(timestr, "Jul",
+              get_translation(translation_item::month_jul));
           break;
         case 8:
-          replace_first(timestr, "August",
-            get_translation(translation_item::month_august));
-          replace_first(timestr, "Aug",
-            get_translation(translation_item::month_aug));
+          if (!replace_first(timestr, "August",
+                get_translation(translation_item::month_august)))
+            replace_first(timestr, "Aug",
+              get_translation(translation_item::month_aug));
           break;
         case 9:
-          replace_first(timestr, "September",
-            get_translation(translation_item::month_september));
-          replace_first(timestr, "Sep",
-            get_translation(translation_item::month_sep));
+          if (!replace_first(timestr, "September",
+                get_translation(translation_item::month_september)))
+            replace_first(timestr, "Sep",
+              get_translation(translation_item::month_sep));
           break;
         case 10:
-          replace_first(timestr, "October",
-            get_translation(translation_item::month_october));
-          replace_first(timestr, "Oct",
-            get_translation(translation_item::month_oct));
+          if (!replace_first(timestr, "October",
+                get_translation(translation_item::month_october)))
+            replace_first(timestr, "Oct",
+              get_translation(translation_item::month_oct));
           break;
         case 11:
-          replace_first(timestr, "November",
-            get_translation(translation_item::month_november));
-          replace_first(timestr, "Nov",
-            get_translation(translation_item::month_nov));
+          if (!replace_first(timestr, "November",
+                get_translation(translation_item::month_november)))
+            replace_first(timestr, "Nov",
+              get_translation(translation_item::month_nov));
           break;
         case 12:
-          replace_first(timestr, "December",
-            get_translation(translation_item::month_december));
-          replace_first(timestr, "Dec",
-            get_translation(translation_item::month_dec));
+          if (!replace_first(timestr, "December",
+                get_translation(translation_item::month_december)))
+            replace_first(timestr, "Dec",
+              get_translation(translation_item::month_dec));
           break;
         default:
           break;
@@ -1809,10 +1796,10 @@ void NSPanelLovelace::process_button_press_(
     if (entity_type == entity_type::fan) {
       auto entity = this->get_entity_(entity_id);
       if (entity == nullptr) return;
-      auto step = std::stof(
+      auto step = str_to_float(
         entity->get_attribute(ha_attr_type::percentage_step, "0"));
       if (step > 100.0f) step = 100.0f;
-      auto val = std::stof(value) * step;
+      auto val = str_to_float(value) * step;
       if (val > 100.0f) val = 100.0f;
       auto pct = esphome::str_snprintf("%.6f", 11, val);
       
@@ -1951,10 +1938,10 @@ void NSPanelLovelace::process_button_press_(
       ha_action_type::shuffle_set,
       {{
         {to_string(ha_attr_type::entity_id), entity_id},
-        {to_string(ha_attr_type::shuffle), shuffle}
+        {to_string(ha_attr_type::shuffle), std::string(shuffle)}
       }});
   } else if (button_type == button_type::volumeSlider) {
-    auto volume = esphome::str_snprintf("%.2f", 7, std::stoi(value) * 0.01f);
+    auto volume = esphome::str_snprintf("%.2f", 7, str_to_int(value) * 0.01f);
     this->call_ha_service_(
       entity_type,
       ha_action_type::volume_set,
@@ -1977,7 +1964,7 @@ void NSPanelLovelace::process_button_press_(
     if (source_list_str.empty()) return;
     std::vector<std::string> source_list;
     split_str(',', source_list_str, source_list);
-    uint8_t index = stoi(value);
+    uint8_t index = str_to_int(value);
     if (source_list.size() <= index) return;
     this->call_ha_service_(
       entity_type,
@@ -1998,7 +1985,7 @@ void NSPanelLovelace::process_button_press_(
         // scale 0-100 to ha brightness range
         {to_string(ha_attr_type::brightness), std::to_string(
           static_cast<int>(
-            scale_value(std::stoi(value), {0, 100}, {0, 255})
+            scale_value(str_to_int(value), {0, 100}, {0, 255})
           ))}
       }});
   } else if (button_type == button_type::colorTempSlider) {
@@ -2007,8 +1994,8 @@ void NSPanelLovelace::process_button_press_(
     if (entity == nullptr) return;
     auto &minstr = entity->get_attribute(ha_attr_type::min_mireds);
     auto &maxstr = entity->get_attribute(ha_attr_type::max_mireds);
-    uint16_t min_mireds = minstr.empty() ? 153 : std::stoi(minstr);
-    uint16_t max_mireds = maxstr.empty() ? 500 : std::stoi(maxstr);
+    uint16_t min_mireds = minstr.empty() ? 153 : str_to_int(minstr);
+    uint16_t max_mireds = maxstr.empty() ? 500 : str_to_int(maxstr);
     if (min_mireds >= max_mireds) {
       ESP_LOGW(TAG, "min/max mired range invalid %i>=%i", min_mireds, max_mireds);
       min_mireds = 153;
@@ -2023,7 +2010,7 @@ void NSPanelLovelace::process_button_press_(
         // scale 0-100 from slider to color range of the light
         {to_string(ha_attr_type::color_temp), std::to_string(
           static_cast<int>(
-            scale_value(std::stoi(value), {0, 100},
+            scale_value(str_to_int(value), {0, 100},
             {static_cast<double>(min_mireds), static_cast<double>(max_mireds)})
           ))}
       }});
@@ -2036,9 +2023,9 @@ void NSPanelLovelace::process_button_press_(
 
     std::string rgb_str = to_string(
         xy_to_rgb(
-          std::stod(xy_tokens[0]),
-          std::stod(xy_tokens[1]),
-          std::stod(xy_tokens[2])
+          str_to_double(xy_tokens[0]),
+          str_to_double(xy_tokens[1]),
+          str_to_double(xy_tokens[2])
         ), ',', '[', ']');
 
     this->call_ha_service_(
@@ -2053,7 +2040,7 @@ void NSPanelLovelace::process_button_press_(
   }
   // thermo/climate card
   else if (button_type == button_type::tempUpd) {
-    auto val = esphome::str_snprintf("%.1f", 6, std::stoi(value) * 0.1);
+    auto val = esphome::str_snprintf("%.1f", 6, str_to_int(value) * 0.1);
     this->call_ha_service_(
       entity_type, 
       ha_action_type::set_temperature, 
@@ -2064,10 +2051,11 @@ void NSPanelLovelace::process_button_press_(
   } else if (button_type == button_type::tempUpdHighLow) {
     std::vector<std::string> temp_values;
     split_str('|', value, temp_values);
+    if (temp_values.size() < 2) return;
     auto temp_high = esphome::str_snprintf(
-      "%.1f", 6, std::stoi(temp_values[0]) * 0.1);
+      "%.1f", 6, str_to_int(temp_values[0]) * 0.1);
     auto temp_low = esphome::str_snprintf(
-      "%.1f", 6, std::stoi(temp_values[1]) * 0.1);
+      "%.1f", 6, str_to_int(temp_values[1]) * 0.1);
     this->call_ha_service_(
       entity_type, 
       ha_action_type::set_temperature, 
@@ -2091,7 +2079,9 @@ void NSPanelLovelace::process_button_press_(
     if (modes_str.empty()) return;
     std::vector<std::string> modes;
     split_str(',', modes_str, modes);
-    auto &selected_mode = modes.at(std::stoi(value));
+    uint8_t index = str_to_int(value);
+    if (modes.size() <= index) return;
+    auto &selected_mode = modes.at(index);
     this->call_ha_service_(
       entity_type, 
       ha_action_type::set_preset_mode, 
@@ -2106,7 +2096,9 @@ void NSPanelLovelace::process_button_press_(
     if (modes_str.empty()) return;
     std::vector<std::string> modes;
     split_str(',', modes_str, modes);
-    auto &selected_mode = modes.at(std::stoi(value));
+    uint8_t index = str_to_int(value);
+    if (modes.size() <= index) return;
+    auto &selected_mode = modes.at(index);
     this->call_ha_service_(
       entity_type, 
       ha_action_type::set_swing_mode, 
@@ -2121,7 +2113,9 @@ void NSPanelLovelace::process_button_press_(
     if (modes_str.empty()) return;
     std::vector<std::string> modes;
     split_str(',', modes_str, modes);
-    auto &selected_mode = modes.at(std::stoi(value));
+    uint8_t index = str_to_int(value);
+    if (modes.size() <= index) return;
+    auto &selected_mode = modes.at(index);
     this->call_ha_service_(
       entity_type, 
       ha_action_type::set_fan_mode, 
@@ -2179,7 +2173,7 @@ void NSPanelLovelace::process_button_press_(
     if (options_str.empty()) return;
     std::vector<std::string> options;
     split_str(',', options_str, options);
-    uint8_t index = stoi(value);
+    uint8_t index = str_to_int(value);
     if (options.size() <= index) return;
     this->call_ha_service_(
       entity_type,
@@ -2197,7 +2191,7 @@ void NSPanelLovelace::process_button_press_(
     if (effects_str.empty()) return;
     std::vector<std::string> effects;
     split_str(',', effects_str, effects);
-    uint8_t index = stoi(value);
+    uint8_t index = str_to_int(value);
     if (effects.size() <= index) return;
     this->call_ha_service_(
       entity_type,
@@ -2282,7 +2276,8 @@ void NSPanelLovelace::call_ha_service_(
   api::HomeassistantServiceResponse resp;
 #endif
 #if ESPHOME_VERSION_CODE >= VERSION_CODE(2026,1,0)
-  resp.service = esphome::StringRef(service);
+  // decltype: ESPHome 2026.11 made these fields ProgmemStringRef, constructed explicitly from a StringRef
+  resp.service = decltype(resp.service)(esphome::StringRef(service));
 #elif ESPHOME_VERSION_CODE >= VERSION_CODE(2025,8,0)
   resp.set_service(esphome::StringRef(service));
 #else
@@ -2291,7 +2286,7 @@ void NSPanelLovelace::call_ha_service_(
 
 #if ESPHOME_LOG_LEVEL >= ESPHOME_LOG_LEVEL_DEBUG
   auto it = data.find(to_string(ha_attr_type::entity_id));
-  if (it == data.end())
+  if (it != data.end())
     ESP_LOGD(TAG, "Call HA: %s -> %s", service.c_str(), it->second.c_str());
   else
     ESP_LOGD(TAG, "Call HA: %s", service.c_str());
@@ -2303,7 +2298,7 @@ void NSPanelLovelace::call_ha_service_(
   for (auto &it : data) {
     api::HomeassistantServiceMap kv;
 #if ESPHOME_VERSION_CODE >= VERSION_CODE(2026,1,0)
-    kv.key = esphome::StringRef(it.first);
+    kv.key = decltype(kv.key)(esphome::StringRef(it.first));
 #elif ESPHOME_VERSION_CODE >= VERSION_CODE(2025,8,0)
     kv.set_key(esphome::StringRef(it.first));
 #else
@@ -2311,7 +2306,7 @@ void NSPanelLovelace::call_ha_service_(
 #endif
 
 #if ESPHOME_VERSION_CODE >= VERSION_CODE(2026,1,0)
-    kv.value = esphome::StringRef(it.second);
+    kv.value = decltype(kv.value)(esphome::StringRef(it.second));
 #else
     kv.value = it.second;
 #endif
@@ -2324,7 +2319,7 @@ void NSPanelLovelace::call_ha_service_(
   for (auto &it : data_template) {
     api::HomeassistantServiceMap kv;
 #if ESPHOME_VERSION_CODE >= VERSION_CODE(2026,1,0)
-    kv.key = esphome::StringRef(it.first);
+    kv.key = decltype(kv.key)(esphome::StringRef(it.first));
 #elif ESPHOME_VERSION_CODE >= VERSION_CODE(2025,8,0)
     kv.set_key(esphome::StringRef(it.first));
 #else
@@ -2332,7 +2327,7 @@ void NSPanelLovelace::call_ha_service_(
 #endif
 
 #if ESPHOME_VERSION_CODE >= VERSION_CODE(2026,1,0)
-    kv.value = esphome::StringRef(it.second);
+    kv.value = decltype(kv.value)(esphome::StringRef(it.second));
 #else
     kv.value = it.second;
 #endif
@@ -2390,10 +2385,10 @@ void NSPanelLovelace::on_entity_attribute_update_(
     auto page = this->page_mgr_.current_page();
     if (!page) return;
 
-    if (this->screensaver_ != nullptr && 
-        page->is_type(page_type::screensaver)) {
-      force_current_page_update_ = 
-        this->screensaver_->should_render_status_update(entity_id);
+    if (this->screensaver_ != nullptr &&
+        page->is_type(page_type::screensaver) &&
+        this->screensaver_->should_render_status_update(entity_id)) {
+      force_current_page_update_ = true;
       return;
     }
 

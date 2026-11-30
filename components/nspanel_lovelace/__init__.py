@@ -9,6 +9,7 @@ from typing import Union
 import os, json
 
 from esphome.components import uart, time, esp32
+from esphome.components.color import hex_color
 from esphome.const import (
     __version__ as ESPHOME_VERSION,
     CONF_ID,
@@ -137,6 +138,9 @@ CONF_SCREENSAVER_STATUS_ICON_RIGHT = "status_icon_right"
 CONF_SCREENSAVER_STATUS_ICON_ALT_FONT = "alt_font" # todo: to_code
 CONF_SCREENSAVER_DOUBLE_TAP_TO_UNLOCK = "double_tap_to_unlock"
 CONF_SCREENSAVER_FORECAST_METHOD = "forecast_method"
+# max weatherUpdate items the HMI can display for each screensaver layout
+SCREENSAVER_TYPE_MAX_ITEMS = {"screensaver": 6, "screensaver2": 15}
+CONF_SCREENSAVER_WEATHER_ICON_COLOR = "icon_color"
 
 CONF_CARDS = "cards"
 CONF_CARD_TYPE = "type"
@@ -144,6 +148,7 @@ CONF_CARD_HIDDEN = "hidden"
 CONF_CARD_TITLE = "title"
 CONF_CARD_ENTITIES = "entities"
 CONF_CARD_ENTITIES_NAME = "name"
+CONF_CARD_ENTITIES_PRECISION = "precision"
 
 CARD_ENTITIES="cardEntities"
 CARD_GRID="cardGrid"
@@ -152,13 +157,15 @@ CARD_QR="cardQR"
 CARD_ALARM="cardAlarm"
 CARD_THERMO="cardThermo"
 CARD_MEDIA="cardMedia"
-CARD_TYPE_OPTIONS = [CARD_ENTITIES, CARD_GRID, CARD_GRID2, CARD_QR, CARD_ALARM, CARD_THERMO, CARD_MEDIA]
+CARD_POWER="cardPower"
+CARD_TYPE_OPTIONS = [CARD_ENTITIES, CARD_GRID, CARD_GRID2, CARD_QR, CARD_ALARM, CARD_THERMO, CARD_MEDIA, CARD_POWER]
 
 CONF_CARD_QR_TEXT = "qr_text"
 CONF_CARD_ALARM_ENTITY_ID = "alarm_entity_id"
 CONF_CARD_ALARM_SUPPORTED_MODES = "supported_modes"
 CONF_CARD_THERMO_ENTITY_ID = "thermo_entity_id"
 CONF_CARD_MEDIA_ENTITY_ID = "media_entity_id"
+CONF_CARD_POWER_HOME_ENTITY_ID = "home_entity_id"
 
 def load_icons():
     global iconJson
@@ -318,11 +325,23 @@ SCHEMA_LOCALE = cv.Schema({
     cv.Optional(CONF_LANGUAGE, default='en'): cv.string_strict,
 })
 
+def valid_color(value):
+    """RGB565 int, [r, g, b] list or hex string ("#RRGGBB" / "RRGGBB"), returned as RGB565."""
+    if isinstance(value, list):
+        if len(value) != 3:
+            raise cv.Invalid("RGB color must have 3 values, e.g. [255, 255, 255]")
+        r, g, b = (cv.uint8_t(v) for v in value)
+    elif isinstance(value, str):
+        r, g, b = hex_color(value.lstrip("#"))
+    else:
+        return cv.int_range(0, 65535)(value)
+    return ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
+
 SCHEMA_ICON = cv.Any(
     valid_icon_value, # icon name
     cv.Schema({
         cv.Optional(CONF_ICON_VALUE): valid_icon_value,
-        cv.Optional(CONF_ICON_COLOR): cv.int_range(0, 65535),
+        cv.Optional(CONF_ICON_COLOR): valid_color,
     })
 )
 
@@ -330,6 +349,12 @@ SCHEMA_STATUS_ICON = cv.Schema({
     cv.Optional(CONF_ENTITY_ID): valid_entity_id(['sensor','binary_sensor','light']),
     cv.Optional(CONF_ICON): SCHEMA_ICON,
     cv.Optional(CONF_SCREENSAVER_STATUS_ICON_ALT_FONT): cv.boolean,
+})
+
+SCHEMA_CARD_ENTITY = cv.Schema({
+    cv.Required(CONF_ENTITY_ID): valid_entity_id(),
+    cv.Optional(CONF_CARD_ENTITIES_NAME): cv.string,
+    cv.Optional(CONF_ICON): SCHEMA_ICON,
 })
 
 SCHEMA_SCREENSAVER = cv.Schema({
@@ -341,15 +366,14 @@ SCHEMA_SCREENSAVER = cv.Schema({
     cv.Optional(CONF_SCREENSAVER_WEATHER): cv.Schema({
         cv.Required(CONF_ENTITY_ID): valid_entity_id(),
         cv.Optional(CONF_SCREENSAVER_FORECAST_METHOD, default="template_sensor"): cv.one_of("template_sensor", "service"),
+        cv.Optional(CONF_SCREENSAVER_WEATHER_ICON_COLOR): valid_color,
     }),
     cv.Optional(CONF_SCREENSAVER_STATUS_ICON_LEFT): SCHEMA_STATUS_ICON,
     cv.Optional(CONF_SCREENSAVER_STATUS_ICON_RIGHT): SCHEMA_STATUS_ICON,
-})
-
-SCHEMA_CARD_ENTITY = cv.Schema({
-    cv.Required(CONF_ENTITY_ID): valid_entity_id(),
-    cv.Optional(CONF_CARD_ENTITIES_NAME): cv.string,
-    cv.Optional(CONF_ICON): SCHEMA_ICON,
+    cv.Optional(CONF_CARD_TYPE, default="screensaver"): cv.one_of(*SCREENSAVER_TYPE_MAX_ITEMS),
+    cv.Optional(CONF_CARD_ENTITIES): cv.ensure_list(SCHEMA_CARD_ENTITY.extend({
+        cv.Optional(CONF_CARD_ENTITIES_PRECISION): cv.int_range(0, 6),
+    })),
 })
 
 SCHEMA_CARD_BASE = cv.Schema({
@@ -378,10 +402,25 @@ def get_card_entities_length_limits(card_type: str, model: str = 'eu') -> list[i
         return [1,2]
     if (card_type == CARD_MEDIA):
         return [0,8]
+    if (card_type == CARD_POWER):
+        return [0,6]
     return [0,0]
+
+def get_screensaver_weather_item_count(screensaver_config) -> int:
+    if CONF_SCREENSAVER_WEATHER not in screensaver_config:
+        return 0
+    # screensaver: 1 main weather item + 4 forecast items
+    # screensaver2: only the main weather item, the other slots are free for entities
+    return 5 if screensaver_config[CONF_CARD_TYPE] == "screensaver" else 1
 
 def validate_config(config):
     global card_ids
+    if core.CORE.using_arduino:
+        raise cv.Invalid(
+            "nspanel_lovelace requires the ESP-IDF framework (framework: type: esp-idf). "
+            "Arduino is not supported since the NSPanel's PSRAM is on non-standard pins "
+            "that can't be configured under Arduino."
+        )
     model = config[CONF_MODEL]
     if CONF_LANGUAGE not in config[CONF_LOCALE]:
         raise cv.Invalid("A language must be specified in locale")
@@ -433,6 +472,8 @@ def validate_config(config):
             add_entity_id(card_config.get(CONF_CARD_THERMO_ENTITY_ID))
         if CONF_CARD_MEDIA_ENTITY_ID in card_config:
             add_entity_id(card_config.get(CONF_CARD_MEDIA_ENTITY_ID))
+        if CONF_CARD_POWER_HOME_ENTITY_ID in card_config:
+            add_entity_id(card_config.get(CONF_CARD_POWER_HOME_ENTITY_ID))
 
     if CONF_SCREENSAVER in config:
         screensaver_config = config.get(CONF_SCREENSAVER)
@@ -442,6 +483,16 @@ def validate_config(config):
             add_entity_id(left.get(CONF_ENTITY_ID))
         if right and CONF_ENTITY_ID in right:
             add_entity_id(right.get(CONF_ENTITY_ID))
+        entities = screensaver_config.get(CONF_CARD_ENTITIES, [])
+        for entity_config in entities:
+            if not entity_config[CONF_ENTITY_ID].startswith('delete'):
+                add_entity_id(entity_config[CONF_ENTITY_ID])
+        screensaver_type = screensaver_config[CONF_CARD_TYPE]
+        item_count = len(entities) + get_screensaver_weather_item_count(screensaver_config)
+        if item_count > SCREENSAVER_TYPE_MAX_ITEMS[screensaver_type]:
+            raise cv.Invalid(
+                f"'{screensaver_type}' can display at most {SCREENSAVER_TYPE_MAX_ITEMS[screensaver_type]} items "
+                f"(weather items included), got {item_count}", [CONF_SCREENSAVER, CONF_CARD_ENTITIES])
 
     return config
 
@@ -464,7 +515,9 @@ CONFIG_SCHEMA = cv.All(
             has_card_type,
             cv.typed_schema({
                 CARD_ENTITIES: SCHEMA_CARD_BASE.extend({
-                    cv.Required(CONF_CARD_ENTITIES): cv.ensure_list(SCHEMA_CARD_ENTITY)
+                    cv.Required(CONF_CARD_ENTITIES): cv.ensure_list(SCHEMA_CARD_ENTITY.extend({
+                        cv.Optional(CONF_CARD_ENTITIES_PRECISION): cv.int_range(0, 6),
+                    }))
                 }),
                 CARD_GRID: SCHEMA_CARD_BASE.extend({
                     cv.Required(CONF_CARD_ENTITIES): cv.ensure_list(SCHEMA_CARD_ENTITY)
@@ -492,6 +545,10 @@ CONFIG_SCHEMA = cv.All(
                     cv.Optional(CONF_CARD_ENTITIES): cv.ensure_list(SCHEMA_CARD_ENTITY),
                     cv.Required(CONF_CARD_MEDIA_ENTITY_ID): valid_entity_id(['media_player'])
                 }),
+                CARD_POWER: SCHEMA_CARD_BASE.extend({
+                    cv.Required(CONF_CARD_POWER_HOME_ENTITY_ID): valid_entity_id(['sensor']),
+                    cv.Optional(CONF_CARD_ENTITIES): cv.ensure_list(SCHEMA_CARD_ENTITY),
+                }),
             },
             default_type=CARD_GRID))
         ),
@@ -499,8 +556,7 @@ CONFIG_SCHEMA = cv.All(
     .extend(uart.UART_DEVICE_SCHEMA)
     .extend(cv.COMPONENT_SCHEMA),
     cv.only_on_esp32,
-    cv.require_esphome_version(2026,4,0),
-    #cv.only_with_esp_idf,
+    cv.require_esphome_version(2026,9,0),
     validate_config
 )
 
@@ -515,14 +571,17 @@ QRCard = nspanel_lovelace_ns.class_("QRCard")
 AlarmCard = nspanel_lovelace_ns.class_("AlarmCard")
 ThermoCard = nspanel_lovelace_ns.class_("ThermoCard")
 MediaCard = nspanel_lovelace_ns.class_("MediaCard")
+PowerCard = nspanel_lovelace_ns.class_("PowerCard")
 
 DeleteItem = nspanel_lovelace_ns.class_("DeleteItem")
 NavigationItem = nspanel_lovelace_ns.class_("NavigationItem")
 StatusIconItem = nspanel_lovelace_ns.class_("StatusIconItem")
 WeatherItem = nspanel_lovelace_ns.class_("WeatherItem")
 EntitiesCardEntityItem = nspanel_lovelace_ns.class_("EntitiesCardEntityItem")
+ScreensaverEntityItem = nspanel_lovelace_ns.class_("ScreensaverEntityItem")
 GridCardEntityItem = nspanel_lovelace_ns.class_("GridCardEntityItem")
 AlarmButtonItem = nspanel_lovelace_ns.class_("AlarmButtonItem")
+PowerCardItem = nspanel_lovelace_ns.class_("PowerCardItem")
 
 PageType = nspanel_lovelace_ns.enum("page_type", True)
 
@@ -536,6 +595,7 @@ PAGE_MAP = {
     CARD_ALARM: ["nspanel_card_", AlarmCard, PageType.cardAlarm, AlarmButtonItem],
     CARD_THERMO: ["nspanel_card_", ThermoCard, PageType.cardThermo, None],
     CARD_MEDIA: ["nspanel_card_", MediaCard, PageType.cardMedia, GridCardEntityItem],
+    CARD_POWER: ["nspanel_card_", PowerCard, PageType.cardPower, PowerCardItem],
 }
 
 def get_new_uuid(prefix: str = ""):
@@ -595,6 +655,8 @@ def gen_card_entities(entities_config, card_class: cg.MockObjClass, card_variabl
             f"{make_shared.template(entity_type).__call__(get_new_uuid(), entity_id, display_name)}"))
 
         generate_icon_config(entity_config.get(CONF_ICON, None), entity_class)
+        if CONF_CARD_ENTITIES_PRECISION in entity_config:
+            cg.add(entity_class.set_precision(entity_config[CONF_CARD_ENTITIES_PRECISION]))
 
         cg.add(card_variable.add_item(entity_class))
 
@@ -621,7 +683,7 @@ async def to_code(config):
                     if string.endswith("TEST_DEVICE_MODE")]
     if is_test_mode:
         _LOGGER.info(f"[nspanel_lovelace] TEST DEVICE MODE ACTIVE, PSRAM DISABLED")
-    elif not core.CORE.using_arduino or cv.Version.parse(ESPHOME_VERSION) >= cv.Version(2026,6,0):
+    else:
         # NSPanel has non-standard PSRAM pins
         cg.add_define("USE_PSRAM")
         esp32.add_idf_sdkconfig_option(
@@ -673,12 +735,6 @@ async def to_code(config):
         # core.CORE.add_define("USE_NSPANEL_TFT_UPLOAD")
         cg.add_build_flag("-DUSE_NSPANEL_TFT_UPLOAD")
 
-        ## FIXME: HTTPClient missing when building for Arduino so compilation fails. Using IDF version instead for now
-        # if core.CORE.using_arduino:
-        #     # cg.add_library("WiFiClientSecure", None)
-        #     cg.add_library("NetworkClientSecure", None)
-        #     cg.add_library("HTTPClient", None)
-        # else:
         ## todo: Remove this condition by esphome version 2026.6.x
         if hasattr(esp32, "include_builtin_idf_component"):
             esp32.include_builtin_idf_component("esp_http_client")
@@ -754,6 +810,9 @@ async def to_code(config):
             f"auto {screensaver_info[0]} = "
             f"{nspanel.create_screensaver.__call__(screensaver_uuid)}"))
 
+        if screensaver_config[CONF_CARD_TYPE] == "screensaver2":
+            cg.add(screensaver_class.set_render_type(PageType.screensaver2))
+
         if CONF_SCREENSAVER_STATUS_ICON_LEFT in screensaver_config:
             left_icon_config = screensaver_config[CONF_SCREENSAVER_STATUS_ICON_LEFT]
             screensaver_left_icon = get_status_icon_statement(
@@ -793,11 +852,22 @@ async def to_code(config):
                         "forecast_method 'template_sensor' is deprecated and will be removed in esphome 2026.6. "
                         "Please use forecast_method 'service' instead (see the README for the required HA automation template)."
                     )
+            icon_color = weather_config.get(CONF_SCREENSAVER_WEATHER_ICON_COLOR, None)
             screensaver_items = []
-            # 1 main weather item + 4 forecast items
-            for i in range(0,5):
-                screensaver_items.append(make_shared.template(screensaver_info[3]).__call__(get_new_uuid()))
+            for i in range(0,  get_screensaver_weather_item_count(screensaver_config)):
+                item_variable = f"{screensaver_info[0]}_weather_{i}"
+                cg.add(cg.RawExpression(
+                    f"auto {item_variable} = {make_shared.template(screensaver_info[3]).__call__(get_new_uuid())}"))
+                if icon_color is not None:
+                    cg.add(cg.RawStatement(f"{item_variable}->set_icon_color({icon_color}u);"))
+                screensaver_items.append(cg.RawExpression(item_variable))
             cg.add(screensaver_class.add_item_range(screensaver_items))
+
+        gen_card_entities(
+            screensaver_config.get(CONF_CARD_ENTITIES, []),
+            screensaver_info[2],
+            screensaver_class,
+            ScreensaverEntityItem)
 
         cg.add(cg.RawStatement("}"))
 
@@ -852,11 +922,13 @@ async def to_code(config):
         #     cg.add(card_class.set_sleep_timeout(sleep_timeout))
         #     cg.add(cg.RawExpression(f"{card_variable}->set_sleep_timeout({sleep_timeout})"))
 
-        if card_config[CONF_CARD_TYPE] in [CARD_ALARM, CARD_THERMO, CARD_MEDIA]:
+        if card_config[CONF_CARD_TYPE] in [CARD_ALARM, CARD_THERMO, CARD_MEDIA, CARD_POWER]:
             if (card_config[CONF_CARD_TYPE] == CARD_ALARM):
                 entity_id_key = CONF_CARD_ALARM_ENTITY_ID
             elif (card_config[CONF_CARD_TYPE] == CARD_THERMO):
                 entity_id_key = CONF_CARD_THERMO_ENTITY_ID
+            elif (card_config[CONF_CARD_TYPE] == CARD_POWER):
+                entity_id_key = CONF_CARD_POWER_HOME_ENTITY_ID
             else:
                 entity_id_key = CONF_CARD_MEDIA_ENTITY_ID
             cg.add(cg.RawExpression(
